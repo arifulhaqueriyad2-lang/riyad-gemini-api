@@ -4,462 +4,329 @@ import json
 import re
 import uuid
 import time
-from bs4 import BeautifulSoup
 from datetime import datetime
 
 app = Flask(__name__)
 
 def extract_snlm0e_token(html):
-    snlm0e_patterns = [
+    """Extract token from HTML"""
+    patterns = [
         r'"SNlM0e":"([^"]+)"',
         r"'SNlM0e':'([^']+)'",
         r'SNlM0e["\']?\s*[:=]\s*["\']([^"\']+)["\']',
         r'"FdrFJe":"([^"]+)"',
         r"'FdrFJe':'([^']+)'",
-        r'FdrFJe["\']?\s*[:=]\s*["\']([^"\']+)["\']',
-        r'"cfb2h":"([^"]+)"',
-        r"'cfb2h':'([^']+)'",
-        r'cfb2h["\']?\s*[:=]\s*["\']([^"\']+)["\']',
         r'at["\']?\s*[:=]\s*["\']([^"\']{50,})["\']',
-        r'"at":"([^"]+)"',
         r'"token":"([^"]+)"',
         r'data-token["\']?\s*=\s*["\']([^"\']+)["\']',
     ]
     
-    for i, pattern in enumerate(snlm0e_patterns):
+    for pattern in patterns:
         match = re.search(pattern, html, re.IGNORECASE)
         if match:
             token = match.group(1)
             if len(token) > 20:
                 return token
-    
     return None
 
-def extract_from_script_tags(html):
-    soup = BeautifulSoup(html, 'html.parser')
-    script_tags = soup.find_all('script')
-    
-    for script in script_tags:
-        if script.string:
-            script_content = script.string
-            
-            if 'SNlM0e' in script_content or 'FdrFJe' in script_content:
-                token = extract_snlm0e_token(script_content)
-                if token:
-                    return token
-            
-            json_patterns = [
-                r'\{[^}]*"[^"]*token[^"]*"[^}]*\}',
-                r'\{[^}]*SNlM0e[^}]*\}',
-                r'\{[^}]*FdrFJe[^}]*\}'
-            ]
-            
-            for pattern in json_patterns:
-                matches = re.finditer(pattern, script_content, re.IGNORECASE)
-                for match in matches:
-                    try:
-                        json_str = match.group(0)
-                        json_obj = json.loads(json_str)
-                        
-                        for key, value in json_obj.items():
-                            if isinstance(value, str) and len(value) > 50:
-                                return value
-                    except:
-                        continue
-    
-    return None
-
-def extract_build_and_session_params(html):
-    params = {}
-    
-    bl_patterns = [
-        r'bl["\']?\s*[:=]\s*["\']([^"\']+)["\']',
-        r'"bl":"([^"]+)"',
-        r'buildLabel["\']?\s*[:=]\s*["\']([^"\']+)["\']',
-        r'boq[_-]assistant[^"\']*_(\d+\.\d+[^"\']*)',
-        r'/_/BardChatUi.*?bl=([^&"\']+)',
-    ]
-    
-    for pattern in bl_patterns:
-        match = re.search(pattern, html, re.IGNORECASE)
-        if match:
-            params['bl'] = match.group(1)
-            break
-    
-    fsid_patterns = [
-        r'f\.sid["\']?\s*[:=]\s*["\']?([^"\'&\s]+)',
-        r'"fsid":"([^"]+)"',
-        r'f\.sid=([^&"\']+)',
-        r'sessionId["\']?\s*[:=]\s*["\']([^"\']+)["\']',
-    ]
-    
-    for pattern in fsid_patterns:
-        match = re.search(pattern, html, re.IGNORECASE)
-        if match:
-            params['fsid'] = match.group(1)
-            break
-    
-    reqid_match = re.search(r'_reqid["\']?\s*[:=]\s*["\']?(\d+)', html)
-    if reqid_match:
-        params['reqid'] = int(reqid_match.group(1))
-    
-    if not params.get('bl'):
-        params['bl'] = 'boq_assistant-bard-web-server_20251217.07_p5'
-    
-    if not params.get('fsid'):
-        params['fsid'] = str(-1 * int(time.time() * 1000))
-    
-    if not params.get('reqid'):
-        params['reqid'] = int(time.time() * 1000) % 1000000
-    
-    return params
-
-def scrape_fresh_session():
+def get_gemini_cookies():
+    """Get fresh cookies and token from Gemini"""
     session = requests.Session()
     
-    url = 'https://gemini.google.com/app'
+    # First request to get cookies
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-        'Accept-Encoding': 'gzip, deflate, br',
         'Accept-Language': 'en-US,en;q=0.9',
-        'sec-ch-ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'sec-ch-ua': '"Not_A Brand";v="8", "Chromium";v="120"',
         'sec-ch-ua-mobile': '?0',
         'sec-ch-ua-platform': '"Windows"',
         'sec-fetch-site': 'none',
         'sec-fetch-mode': 'navigate',
         'sec-fetch-dest': 'document',
         'upgrade-insecure-requests': '1',
-        'cache-control': 'no-cache',
-        'pragma': 'no-cache'
     }
     
     try:
-        response = session.get(url, headers=headers, timeout=30)
+        # Get main page
+        response = session.get('https://gemini.google.com/', headers=headers, timeout=30)
         html = response.text
         
+        # Extract token
+        token = extract_snlm0e_token(html)
+        if not token:
+            # Try alternative extraction
+            match = re.search(r'"at":"([^"]+)"', html)
+            if match:
+                token = match.group(1)
+        
+        if not token:
+            return None
+        
+        # Get cookies
         cookies = {}
         for cookie in session.cookies:
             cookies[cookie.name] = cookie.value
         
-        snlm0e = extract_snlm0e_token(html)
-        
-        if not snlm0e:
-            snlm0e = extract_from_script_tags(html)
-        
-        if not snlm0e:
-            return None
-        
-        params = extract_build_and_session_params(html)
-        
-        scraped_data = {
+        return {
             'session': session,
             'cookies': cookies,
-            'snlm0e': snlm0e,
-            'bl': params['bl'],
-            'fsid': params['fsid'],
-            'reqid': params['reqid'],
+            'token': token,
             'html': html
         }
-        
-        return scraped_data
         
     except Exception as e:
         return None
 
-def build_payload(prompt, snlm0e):
-    escaped_prompt = prompt.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
-    
-    session_id = uuid.uuid4().hex
-    request_uuid = str(uuid.uuid4()).upper()
-    
-    payload_data = [
-        [escaped_prompt, 0, None, None, None, None, 0],
-        ["en-US"],
-        ["", "", "", None, None, None, None, None, None, ""],
-        snlm0e,
-        session_id,
-        None,
-        [0],
-        1,
-        None,
-        None,
-        1,
-        0,
-        None,
-        None,
-        None,
-        None,
-        None,
-        [[0]],
-        0,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        1,
-        None,
-        None,
-        [4],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        [2],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        0,
-        None,
-        None,
-        None,
-        None,
-        None,
-        request_uuid,
-        None,
-        []
-    ]
-    
-    payload_str = json.dumps(payload_data, separators=(',', ':'))
-    escaped_payload = payload_str.replace('\\', '\\\\').replace('"', '\\"')
-    
-    return {
-        'f.req': f'[null,"{escaped_payload}"]',
-        '': ''
-    }
-
-def parse_streaming_response(response_text):
-    lines = response_text.strip().split('\n')
-    full_text = ""
-    
-    for line in lines:
-        if not line or line.startswith(')]}'):
-            continue
-            
-        try:
-            if line.isdigit():
-                continue
-                
-            data = json.loads(line)
-            
-            if isinstance(data, list) and len(data) > 0:
-                if data[0][0] == "wrb.fr" and len(data[0]) > 2:
-                    inner_json = data[0][2]
-                    
-                    if inner_json:
-                        parsed = json.loads(inner_json)
-                        
-                        if isinstance(parsed, list) and len(parsed) > 4:
-                            content_array = parsed[4]
-                            
-                            if isinstance(content_array, list) and len(content_array) > 0:
-                                first_item = content_array[0]
-                                
-                                if isinstance(first_item, list) and len(first_item) > 0:
-                                    response_id = first_item[0]
-                                    
-                                    if isinstance(response_id, str) and response_id.startswith('rc_'):
-                                        if len(first_item) > 1 and isinstance(first_item[1], list):
-                                            text_array = first_item[1]
-                                            
-                                            if len(text_array) > 0:
-                                                text_content = text_array[0]
-                                                
-                                                if isinstance(text_content, str) and len(text_content) > len(full_text):
-                                                    full_text = text_content
-        except Exception as e:
-            continue
-    
-    if full_text:
-        full_text = full_text.replace('\\n', '\n').replace('\\"', '"').replace('\\\\', '\\')
-    
-    return full_text if full_text else None
-
 def chat_with_gemini(prompt):
-    start_time = time.time()
-    
-    scraped = scrape_fresh_session()
-    
-    if not scraped:
-        return {
-            'success': False,
-            'error': 'Failed to establish session with Gemini'
-        }
-    
-    session = scraped['session']
-    cookies = scraped['cookies']
-    snlm0e = scraped['snlm0e']
-    bl = scraped['bl']
-    fsid = scraped['fsid']
-    reqid = scraped['reqid']
-    
-    base_url = "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
-    url = f"{base_url}?bl={bl}&f.sid={fsid}&hl=en-US&_reqid={reqid}&rt=c"
-    
-    payload = build_payload(prompt, snlm0e)
-    
-    cookie_str = '; '.join([f"{k}={v}" for k, v in cookies.items()])
-    
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        'Accept': '*/*',
-        'Accept-Encoding': 'gzip, deflate, br',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-        'x-same-domain': '1',
-        'origin': 'https://gemini.google.com',
-        'sec-ch-ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-        'sec-ch-ua-mobile': '?0',
-        'sec-ch-ua-platform': '"Windows"',
-        'sec-fetch-site': 'same-origin',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-dest': 'empty',
-        'referer': 'https://gemini.google.com/',
-        'Cookie': cookie_str
-    }
-    
+    """Send message to Gemini"""
     try:
-        response = session.post(url, data=payload, headers=headers, timeout=60)
-        
-        if response.status_code != 200:
+        # Get session data
+        session_data = get_gemini_cookies()
+        if not session_data:
             return {
                 'success': False,
-                'error': f'HTTP {response.status_code}'
+                'error': 'Failed to establish session with Gemini. Try again later.'
             }
         
-        result = parse_streaming_response(response.text)
+        session = session_data['session']
+        cookies = session_data['cookies']
+        token = session_data['token']
         
-        end_time = time.time()
-        response_time = round(end_time - start_time, 2)
+        # Build request
+        url = "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
         
-        if result:
-            return {
-                'success': True,
-                'response': result,
-                'metadata': {
-                    'response_time': f'{response_time}s',
-                    'timestamp': datetime.utcnow().isoformat() + 'Z',
-                    'model': 'gemini',
-                    'character_count': len(result),
-                    'word_count': len(result.split())
+        # Build payload
+        request_id = str(uuid.uuid4())
+        payload = {
+            "f.req": json.dumps([
+                None,
+                json.dumps([
+                    [prompt, 0, None, None, None, None, 0],
+                    ["en-US"],
+                    ["", "", "", None, None, None, None, None, None, ""],
+                    token,
+                    request_id,
+                    None,
+                    [0],
+                    1,
+                    None,
+                    None,
+                    1,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    [[0]],
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    1,
+                    None,
+                    None,
+                    [4],
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    [2],
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    request_id,
+                    None,
+                    []
+                ])
+            ]),
+            "at": token
+        }
+        
+        # Build headers
+        cookie_str = '; '.join([f"{k}={v}" for k, v in cookies.items()])
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': '*/*',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'Origin': 'https://gemini.google.com',
+            'Referer': 'https://gemini.google.com/',
+            'Sec-Fetch-Site': 'same-origin',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Dest': 'empty',
+            'Cookie': cookie_str,
+            'X-Same-Domain': '1'
+        }
+        
+        # Send request
+        response = session.post(url, data=payload, headers=headers, timeout=60)
+        
+        if response.status_code == 200:
+            # Parse response
+            text = response.text
+            result = parse_response(text)
+            
+            if result:
+                return {
+                    'success': True,
+                    'response': result,
+                    'timestamp': datetime.utcnow().isoformat() + 'Z'
                 }
-            }
+            else:
+                return {
+                    'success': False,
+                    'error': 'No response content received'
+                }
         else:
             return {
                 'success': False,
-                'error': 'No response received from Gemini'
+                'error': f'HTTP {response.status_code}: {response.text[:200]}'
             }
-        
-    except requests.exceptions.RequestException as e:
+            
+    except requests.exceptions.Timeout:
+        return {
+            'success': False,
+            'error': 'Request timed out. Please try again.'
+        }
+    except Exception as e:
         return {
             'success': False,
             'error': str(e)
         }
+
+def parse_response(text):
+    """Parse Gemini streaming response"""
+    try:
+        # Try to find content in response
+        lines = text.strip().split('\n')
+        
+        for line in lines:
+            if not line or line.startswith(')]}'):
+                continue
+            
+            try:
+                data = json.loads(line)
+                
+                # Navigate through nested structure
+                if isinstance(data, list) and len(data) > 0:
+                    if len(data[0]) > 2 and data[0][0] == "wrb.fr":
+                        inner = json.loads(data[0][2])
+                        if isinstance(inner, list) and len(inner) > 4:
+                            content = inner[4]
+                            if isinstance(content, list) and len(content) > 0:
+                                if isinstance(content[0], list) and len(content[0]) > 1:
+                                    text_parts = content[0][1]
+                                    if isinstance(text_parts, list) and len(text_parts) > 0:
+                                        return text_parts[0]
+            except:
+                continue
+        
+        # Try regex extraction as fallback
+        match = re.search(r'"text":"([^"]+)"', text)
+        if match:
+            return match.group(1)
+            
+        # Try to find any readable text
+        clean_text = re.sub(r'[\[\]{},"\n\r]', ' ', text)
+        words = clean_text.split()
+        if len(words) > 3:
+            return ' '.join(words[:50])
+            
+        return None
+        
+    except Exception as e:
+        return None
 
 @app.route('/')
 def home():
     return jsonify({
         'success': True,
         'message': 'Gemini AI API is running!',
-        'api_dev': '@RIYAD_CODER',
+        'developer': '@Frexy1only',
         'endpoints': {
             '/api/ask': {
                 'method': 'GET',
                 'parameters': {
-                    'prompt': 'Your question or message (required)'
+                    'prompt': 'Your question (required)'
                 },
                 'example': '/api/ask?prompt=Hello, how are you?'
             }
-        },
-        'documentation': {
-            'description': 'Flask API wrapper for Google Gemini AI',
-            'version': '1.0.0',
-            
         }
     })
 
 @app.route('/api/ask', methods=['GET'])
-def ask_gemini():
+def ask():
     prompt = request.args.get('prompt')
     
     if not prompt:
         return jsonify({
             'success': False,
-            'error': 'Missing required parameter: prompt',
-            'api_dev': '@RIYAD_CODER',
-            'usage': {
-                'endpoint': '/api/ask',
-                'method': 'GET',
-                'parameters': {
-                    'prompt': 'Your question or message (required)'
-                },
-                'example': '/api/ask?prompt=Hello, how are you?'
-            }
-        }), 400
-    
-    if len(prompt.strip()) == 0:
-        return jsonify({
-            'success': False,
-            'error': 'Prompt cannot be empty',
-            'api_dev': '@RIYAD_CODER'
+            'error': 'Missing prompt parameter',
+            'usage': '/api/ask?prompt=your question'
         }), 400
     
     result = chat_with_gemini(prompt)
-    
-    result['api_dev'] = '@RIYAD_CODER'
     result['prompt'] = prompt
+    result['developer'] = '@Frexy1only'
     
-    if result['success']:
-        return jsonify(result), 200
-    else:
-        return jsonify(result), 500
+    return jsonify(result)
 
-@app.errorhandler(404)
-def not_found(error):
-    return jsonify({
-        'success': False,
-        'error': 'Endpoint not found',
-        'api_dev': '@RIYAD_CODER',
-        'available_endpoints': ['/', '/api/ask']
-    }), 404
-
-@app.errorhandler(500)
-def internal_error(error):
-    return jsonify({
-        'success': False,
-        'error': 'Internal server error',
-        'api_dev': '@RIYAD_CODER'
-    }), 500
+@app.route('/api/ask', methods=['POST'])
+def ask_post():
+    data = request.get_json()
+    if not data or 'prompt' not in data:
+        return jsonify({
+            'success': False,
+            'error': 'Missing prompt in JSON body'
+        }), 400
+    
+    result = chat_with_gemini(data['prompt'])
+    result['prompt'] = data['prompt']
+    result['developer'] = '@Frexy1only'
+    
+    return jsonify(result)
 
 if __name__ == '__main__':
-    print('=' * 60)
-    print('Gemini AI Flask API')
-    print('Developer: @RIYAD_CODER')
-    print('=' * 60)
-    print('\nAPI Endpoints:')
-    print('  GET  /           - API Information')
-    print('  GET  /api/ask    - Ask Gemini AI')
-    print('\nExample Usage:')
-    print('  http://localhost:5000/api/ask?prompt=Hello, how are you?')
-    print('=' * 60)
-    print('\nStarting server...\n')
+    print('=' * 50)
+    print('🔮 Gemini AI Flask API')
+    print('👤 Developer: @Frexy1only')
+    print('=' * 50)
+    print('\n📌 Endpoints:')
+    print('  GET  /                - API Info')
+    print('  GET  /api/ask?prompt= - Ask Gemini')
+    print('  POST /api/ask         - Ask Gemini (JSON)')
+    print('\n📝 Example:')
+    print('  http://localhost:5000/api/ask?prompt=Hello')
+    print('=' * 50)
+    print('\n🚀 Starting server...\n')
     
     app.run(debug=True, host='0.0.0.0', port=5000)
