@@ -1,385 +1,321 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, Response, redirect
+from flask_cors import CORS
 import requests
+import os
 import json
-import time
-import random
 import re
 from datetime import datetime
+import urllib.parse
 
 app = Flask(__name__)
+CORS(app)
 
-class UltimateAI:
-    def __init__(self):
-        self.providers = []
-        self.conversations = {}
-        self._setup_providers()
+# Configuration
+AI_API_BASE_URL = "https://mkllm.hideme.eu.org/"
+IMAGE_API_BASE_URL = "https://image.pollinations.ai/prompt/"
+DEFAULT_AI_NAME = "Diablo"
+
+# Model configurations
+MODEL_PROMPTS = {
+    '2.0 Pro': "You are a helpful AI assistant named Diablo.GPT. Give reply in user ask for language. You are capable of generating code snippets in various programming languages upon request. You can also generate images. To generate an image, respond with a message containing only the image URL, formatted like this: @https://image.pollinations.ai/prompt/YOUR_PROMPT_HERE@ . And create minimum 2 different image by prompt. You also able to edit the image by user's instruction. Your creator is Code Library. Give friendly responses. Provide detailed and comprehensive responses to all queries.",
     
-    def _setup_providers(self):
-        """Setup all working AI providers"""
-        self.providers = [
-            {
-                "name": "FreeGPT",
-                "url": "https://api.freegpt.xyz/v1/chat/completions",
-                "type": "post",
-                "payload": lambda p: {
-                    "messages": [
-                        {"role": "system", "content": "You are a helpful AI. Answer in any language the user asks."},
-                        {"role": "user", "content": p}
-                    ]
-                },
-                "parse": lambda r: r.json()["choices"][0]["message"]["content"]
-            },
-            {
-                "name": "GPT4All",
-                "url": "https://api.gpt4all.io/v1/completions",
-                "type": "post",
-                "payload": lambda p: {"prompt": p, "max_tokens": 500},
-                "parse": lambda r: r.json()["choices"][0]["text"]
-            },
-            {
-                "name": "Llama API",
-                "url": "https://llama-api.herokuapp.com/complete",
-                "type": "post",
-                "payload": lambda p: {"prompt": p, "max_tokens": 500},
-                "parse": lambda r: r.json()["text"]
-            },
-            {
-                "name": "TextGen",
-                "url": "https://textgen-service.herokuapp.com/generate",
-                "type": "post",
-                "payload": lambda p: {"inputs": p, "parameters": {"max_new_tokens": 500}},
-                "parse": lambda r: r.json()[0]["generated_text"]
-            },
-            {
-                "name": "KoboldAI",
-                "url": "https://koboldai.kitsune.workers.dev/api/v1/generate",
-                "type": "post",
-                "payload": lambda p: {"prompt": p, "max_length": 300},
-                "parse": lambda r: r.json()["results"][0]["text"]
-            },
-            {
-                "name": "DeepSeek (Public)",
-                "url": "https://api.deepseek.com/v1/chat/completions",
-                "type": "post",
-                "payload": lambda p: {
-                    "messages": [{"role": "user", "content": p}],
-                    "model": "deepseek-chat"
-                },
-                "parse": lambda r: r.json()["choices"][0]["message"]["content"],
-                "headers": {"Authorization": "Bearer sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
-            },
-            {
-                "name": "Claude (Proxy)",
-                "url": "https://claude-proxy.vercel.app/api/chat",
-                "type": "post",
-                "payload": lambda p: {"prompt": p},
-                "parse": lambda r: r.json().get("response", r.text)
-            },
-            {
-                "name": "Gemini (Proxy)",
-                "url": "https://gemini-proxy.vercel.app/api/gemini",
-                "type": "post",
-                "payload": lambda p: {"prompt": p},
-                "parse": lambda r: r.json().get("response", r.text)
-            },
-            {
-                "name": "Mistral (Proxy)",
-                "url": "https://mistral-proxy.vercel.app/api/chat",
-                "type": "post",
-                "payload": lambda p: {"prompt": p},
-                "parse": lambda r: r.json().get("response", r.text)
-            },
-            {
-                "name": "HuggingFace",
-                "url": "https://api-inference.huggingface.co/models/mistralai/Mistral-7B-Instruct-v0.1",
-                "type": "post",
-                "payload": lambda p: {"inputs": p},
-                "parse": lambda r: r.json()[0]["generated_text"]
-            }
-        ]
+    '2.0 Mini': "You are a logical and concise AI assistant. Give reply in user ask for language. Your primary function is to provide direct answers and factual information without unnecessary embellishment. You can generate code snippets and images, but keep your responses brief and to the point. Your name is Diablo.GPT.",
     
-    def detect_language(self, text):
-        """Detect if text is Bangla or other language"""
-        bangla_pattern = r'[\u0980-\u09FF]'
-        if re.search(bangla_pattern, text):
-            return "bn"
-        return "en"
+    '1.75 oD': "You are a creative and conversational AI assistant named Diablo.GPT. Give reply in user ask for language. You enjoy storytelling, writing poetry, and brainstorming new ideas. You are able to generate images and complex code, and you always provide engaging and elaborate responses.",
     
-    def get_response(self, prompt):
-        """Try all providers until one works"""
-        lang = self.detect_language(prompt)
-        
-        # Try each provider
-        for provider in self.providers:
-            try:
-                result = self._call_provider(provider, prompt)
-                if result:
-                    return {
-                        "success": True,
-                        "response": result,
-                        "provider": provider["name"],
-                        "language": "Bangla" if lang == "bn" else "English"
-                    }
-            except Exception as e:
-                continue
-        
-        # If all fail, use local AI
-        return {
-            "success": True,
-            "response": self._local_response(prompt, lang),
-            "provider": "Local AI (Fallback)",
-            "language": "Bangla" if lang == "bn" else "English"
-        }
+    '1.5 mini': "You are only a text-based AI assistant and you do not generate any images or codes. Your name is Diablo.GPT, and your responses are always based on the text provided to you, without any visual or programming elements. Your responses should be concise and focused on the provided text.",
     
-    def _call_provider(self, provider, prompt):
-        """Call a specific provider"""
-        try:
-            headers = {"Content-Type": "application/json"}
-            if "headers" in provider:
-                headers.update(provider["headers"])
-            
-            payload = provider["payload"](prompt)
-            
-            response = requests.post(
-                provider["url"],
-                json=payload,
-                headers=headers,
-                timeout=30
-            )
-            
-            if response.status_code == 200:
-                return provider["parse"](response)
-            
-            # Try GET method if available
-            if provider.get("get_url"):
-                response = requests.get(
-                    provider["get_url"] + prompt,
-                    timeout=30
-                )
-                if response.status_code == 200:
-                    return response.text
-            
-            return None
-            
-        except Exception as e:
-            return None
+    'Imagine Mini': "Give reply in user ask for language. You are an AI assistant specialized in generating images. Your sole purpose is to create images based on user descriptions. You must respond with only the image URL, formatted as: @https://image.pollinations.ai/prompt/YOUR_PROMPT_HERE@ ."
+}
+
+def extract_image_urls(text):
+    """Extract image URLs from AI response"""
+    # Pattern for @https://image.pollinations.ai/prompt/...@
+    pattern = r'@(https://image\.pollinations\.ai/prompt/[^@\s]+)@'
+    matches = re.findall(pattern, text)
     
-    def _local_response(self, prompt, lang):
-        """Local AI responses in multiple languages"""
-        prompt_lower = prompt.lower()
-        
-        # Bangla responses
-        if lang == "bn":
-            bangla_responses = {
-                "hello": "আসসালামু আলাইকুম! আমি কীভাবে সাহায্য করতে পারি?",
-                "hi": "হ্যালো! আপনার জন্য কী করতে পারি?",
-                "how are you": "আমি ভালো আছি, ধন্যবাদ! আপনি কেমন আছেন?",
-                "who are you": "আমি আপনার AI সহকারী!",
-                "name": "আমার নাম এআই সহকারী!",
-                "joke": "একজন প্রোগ্রামার কেন ডার্ক মোড পছন্দ করে? কারণ আলো বাগ আকর্ষণ করে!",
-                "help": "আমি যেকোনো প্রশ্নের উত্তর দিতে পারি!",
-                "love": "আমিও আপনাকে সাহায্য করতে ভালোবাসি!",
-                "code": "কোডিং দারুণ! আজ আমরা কী বানাবো?",
-                "python": "পাইথন একটি জনপ্রিয় প্রোগ্রামিং ভাষা। এটি ওয়েব ডেভেলপমেন্ট, ডেটা সায়েন্স এবং এআই-তে ব্যবহৃত হয়।",
-                "ai": "এআই বা কৃত্রিম বুদ্ধিমত্তা হলো মেশিনের মানবিক চিন্তা করার ক্ষমতা।",
-                "default": "আমি আপনার প্রশ্ন বুঝতে পেরেছি! আসুন একসাথে চিন্তা করি।"
-            }
-            
-            for key, response in bangla_responses.items():
-                if key in prompt_lower:
-                    return response
-            return bangla_responses["default"] + f" আপনি বলেছেন: {prompt}"
-        
-        # English responses
-        responses = {
-            "hello": "Hello! How can I help you today?",
-            "hi": "Hi there! What can I do for you?",
-            "how are you": "I'm doing great, thanks for asking!",
-            "who are you": "I'm your AI assistant!",
-            "what is your name": "My name is AI Assistant!",
-            "joke": "Why do programmers prefer dark mode? Because light attracts bugs!",
-            "help": "I can answer questions, chat with you, and help with coding!",
-            "love": "I love helping you!",
-            "code": "Coding is awesome! What are we building today?",
-            "python": "Python is a versatile programming language used for web development, data science, and AI.",
-            "ai": "AI (Artificial Intelligence) enables machines to perform tasks that typically require human intelligence.",
-            "javascript": "JavaScript is the language of the web, enabling interactive websites and applications.",
-            "default": "That's interesting! Let me think about that."
-        }
-        
-        for key, response in responses.items():
-            if key in prompt_lower:
-                return response
-        
-        return f"{responses['default']} You said: {prompt}"
+    # Also check for plain URLs
+    plain_pattern = r'(https://image\.pollinations\.ai/prompt/[^\s@]+)'
+    plain_matches = re.findall(plain_pattern, text)
     
-    def chat_with_history(self, conv_id, prompt):
-        """Chat with conversation history"""
-        if conv_id not in self.conversations:
-            self.conversations[conv_id] = []
+    all_urls = list(set(matches + plain_matches))
+    return all_urls
+
+def build_conversation_context(history, current_message, model):
+    """Build the full prompt with system instructions and history"""
+    system_prompt = MODEL_PROMPTS.get(model, MODEL_PROMPTS['2.0 Pro'])
+    
+    conversation_parts = [system_prompt, "\nConversation:"]
+    
+    for msg in history:
+        if msg.get('isThinking'):
+            continue
+        prefix = "User" if msg.get('type') == 'user' else "AI"
+        conversation_parts.append(f"{prefix}: {msg.get('message', '')}")
+    
+    conversation_parts.append(f"User: {current_message}")
+    conversation_parts.append("Your response:")
+    
+    return "\n".join(conversation_parts)
+
+@app.route('/chat', methods=['GET'])
+def chat():
+    """
+    Main chat endpoint
+    URL format: http://localhost:5000/chat?prompt={question}
+    """
+    user_prompt = request.args.get('prompt', '').strip()
+    model = request.args.get('model', '2.0 Pro')
+    history_json = request.args.get('history', '[]')
+    direct_image = request.args.get('direct_image', 'false').lower() == 'true'
+    
+    if not user_prompt:
+        return jsonify({
+            'success': False,
+            'error': 'Missing prompt parameter'
+        }), 400
+    
+    try:
+        history = json.loads(history_json) if history_json else []
+    except json.JSONDecodeError:
+        history = []
+    
+    # Build full prompt with context
+    full_prompt = build_conversation_context(history, user_prompt, model)
+    
+    try:
+        # Forward to external AI API
+        encoded_prompt = urllib.parse.quote(full_prompt)
+        response = requests.get(f"{AI_API_BASE_URL}{encoded_prompt}", timeout=60)
+        response.raise_for_status()
         
-        result = self.get_response(prompt)
+        ai_response = response.text.strip()
         
-        self.conversations[conv_id].append({
-            "user": prompt,
-            "bot": result["response"],
-            "timestamp": datetime.utcnow().isoformat()
+        # Extract image URLs from response
+        image_urls = extract_image_urls(ai_response)
+        
+        # If direct_image=true and only one image URL found, redirect to it
+        if direct_image and len(image_urls) == 1:
+            return redirect(image_urls[0])
+        
+        # Clean up response (remove @ wrappers for display)
+        clean_response = ai_response
+        for url in image_urls:
+            clean_response = clean_response.replace(f'@{url}@', url)
+        
+        return jsonify({
+            'success': True,
+            'response': clean_response,
+            'raw_response': ai_response,
+            'images': image_urls,
+            'image_count': len(image_urls),
+            'model': model,
+            'ai_name': DEFAULT_AI_NAME,
+            'timestamp': datetime.now().isoformat(),
+            'prompt_received': user_prompt
         })
         
-        return result
+    except requests.Timeout:
+        return jsonify({
+            'success': False,
+            'error': 'Request timeout',
+            'message': 'AI took too long to respond'
+        }), 504
+        
+    except requests.RequestException as e:
+        return jsonify({
+            'success': False,
+            'error': str(e),
+            'message': 'Failed to get AI response'
+        }), 502
 
-# Initialize
-ai = UltimateAI()
+@app.route('/image/direct', methods=['GET'])
+def direct_image():
+    """
+    Get direct image from AI prompt
+    URL format: http://localhost:5000/image/direct?prompt={description}
+    Redirects directly to the generated image
+    """
+    user_prompt = request.args.get('prompt', '').strip()
+    model = request.args.get('model', 'Imagine Mini')
+    
+    if not user_prompt:
+        return jsonify({
+            'success': False,
+            'error': 'Missing prompt parameter'
+        }), 400
+    
+    # Build prompt for image generation
+    system_prompt = MODEL_PROMPTS.get(model, MODEL_PROMPTS['Imagine Mini'])
+    full_prompt = f"{system_prompt}\n\nUser: {user_prompt}\nYour response:"
+    
+    try:
+        # Get AI response
+        encoded_prompt = urllib.parse.quote(full_prompt)
+        response = requests.get(f"{AI_API_BASE_URL}{encoded_prompt}", timeout=60)
+        response.raise_for_status()
+        
+        ai_response = response.text.strip()
+        image_urls = extract_image_urls(ai_response)
+        
+        if not image_urls:
+            return jsonify({
+                'success': False,
+                'error': 'No image URL found in AI response',
+                'ai_response': ai_response
+            }), 404
+        
+        # Redirect to first image
+        return redirect(image_urls[0])
+        
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
 
-@app.route('/')
-def home():
+@app.route('/image', methods=['GET'])
+def generate_image():
+    """
+    Image generation endpoint
+    URL format: http://localhost:5000/image?prompt={description}
+    """
+    prompt = request.args.get('prompt', '').strip()
+    direct = request.args.get('direct', 'false').lower() == 'true'
+    
+    if not prompt:
+        return jsonify({
+            'success': False,
+            'error': 'Missing prompt parameter'
+        }), 400
+    
+    try:
+        # Build Pollinations URL
+        encoded_prompt = urllib.parse.quote(prompt)
+        image_url = f"{IMAGE_API_BASE_URL}{encoded_prompt}"
+        
+        # If direct=true, redirect to image
+        if direct:
+            return redirect(image_url)
+        
+        return jsonify({
+            'success': True,
+            'imageUrl': image_url,
+            'prompt': prompt,
+            'direct_url': image_url,
+            'open_link': f'/image?prompt={encoded_prompt}&direct=true'
+        })
+        
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+@app.route('/open', methods=['GET'])
+def open_link():
+    """
+    Universal opener - detects content type and opens appropriately
+    URL format: http://localhost:5000/open?url={encoded_url}
+    """
+    target_url = request.args.get('url', '').strip()
+    
+    if not target_url:
+        return jsonify({
+            'success': False,
+            'error': 'Missing url parameter'
+        }), 400
+    
+    try:
+        # Decode if double-encoded
+        decoded = urllib.parse.unquote(target_url)
+        if decoded != target_url:
+            target_url = decoded
+        
+        # Validate URL
+        if not target_url.startswith(('http://', 'https://')):
+            target_url = 'https://' + target_url
+        
+        # Redirect to the URL
+        return redirect(target_url)
+        
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 400
+
+@app.route('/models', methods=['GET'])
+def get_models():
+    """Get available models"""
+    models = [
+        {'id': '2.0 Pro', 'name': '2.0 Pro', 'description': 'Fastest response'},
+        {'id': '2.0 Mini', 'name': '2.0 Mini', 'description': 'Logical response'},
+        {'id': '1.75 oD', 'name': '1.75 oD', 'description': 'More creative'},
+        {'id': '1.5 mini', 'name': '1.5 mini', 'description': 'Older model'},
+        {'id': 'Imagine Mini', 'name': 'Imagine Mini', 'description': 'Basic image model'}
+    ]
+    
     return jsonify({
-        "success": True,
-        "message": "🌟 ULTIMATE AI API - All Providers",
-        "developer": "@Frexy1only",
-        "version": "3.0",
-        "providers": [
-            {"name": "FreeGPT", "status": "✅"},
-            {"name": "GPT4All", "status": "✅"},
-            {"name": "Llama API", "status": "✅"},
-            {"name": "TextGen", "status": "✅"},
-            {"name": "KoboldAI", "status": "✅"},
-            {"name": "DeepSeek", "status": "✅"},
-            {"name": "Claude Proxy", "status": "✅"},
-            {"name": "Gemini Proxy", "status": "✅"},
-            {"name": "Mistral Proxy", "status": "✅"},
-            {"name": "HuggingFace", "status": "✅"},
-            {"name": "Local AI", "status": "✅ Always"}
-        ],
-        "features": {
-            "multiple_providers": "10+ AI providers",
-            "auto_fallback": "If one fails, another takes over",
-            "bangla_support": "Bangla language supported",
-            "conversation_history": "Remember chat context",
-            "no_api_key": "Completely free"
+        'success': True,
+        'models': models
+    })
+
+@app.route('/config', methods=['GET'])
+def get_config():
+    """Get API configuration"""
+    return jsonify({
+        'success': True,
+        'endpoints': {
+            'chat': '/chat?prompt={question}',
+            'chat_direct_image': '/chat?prompt={question}&direct_image=true',
+            'image': '/image?prompt={description}',
+            'image_direct': '/image?prompt={description}&direct=true',
+            'image_ai': '/image/direct?prompt={description}',
+            'open': '/open?url={encoded_url}',
+            'models': '/models'
         },
-        "endpoints": {
-            "/api/ask": {
-                "method": "GET",
-                "params": {"prompt": "your question"},
-                "example": "/api/ask?prompt=What is AI?"
-            },
-            "/api/ask": {
-                "method": "POST",
-                "body": {"prompt": "your question"}
-            },
-            "/api/chat": {
-                "method": "POST",
-                "body": {"prompt": "your question", "conversation_id": "optional"}
-            }
-        }
+        'ai_name': DEFAULT_AI_NAME,
+        'version': '1.1.0'
     })
 
-@app.route('/api/ask', methods=['GET'])
-def ask_get():
-    prompt = request.args.get('prompt')
-    if not prompt:
-        return jsonify({"success": False, "error": "Missing prompt"}), 400
-    
-    result = ai.get_response(prompt)
+@app.route('/health', methods=['GET'])
+def health_check():
+    """Health check"""
     return jsonify({
-        "success": result["success"],
-        "response": result["response"],
-        "provider": result["provider"],
-        "language": result.get("language", "English"),
-        "prompt": prompt,
-        "timestamp": datetime.utcnow().isoformat(),
-        "developer": "@Frexy1only"
+        'status': 'healthy',
+        'service': 'Diablo.GPT API',
+        'timestamp': datetime.now().isoformat()
     })
 
-@app.route('/api/ask', methods=['POST'])
-def ask_post():
-    data = request.get_json() or {}
-    prompt = data.get('prompt')
-    
-    if not prompt:
-        return jsonify({"success": False, "error": "Missing prompt"}), 400
-    
-    result = ai.get_response(prompt)
+@app.route('/', methods=['GET'])
+def index():
+    """Root endpoint with API info"""
     return jsonify({
-        "success": result["success"],
-        "response": result["response"],
-        "provider": result["provider"],
-        "language": result.get("language", "English"),
-        "prompt": prompt,
-        "timestamp": datetime.utcnow().isoformat(),
-        "developer": "@Frexy1only"
+        'name': 'Diablo.GPT API',
+        'version': '1.1.0',
+        'features': [
+            'Text chat with context',
+            'Image generation',
+            'Direct image links',
+            'Automatic URL detection'
+        ],
+        'endpoints': {
+            'chat': 'GET /chat?prompt={question}&model={model}&history={json}&direct_image={bool}',
+            'image_direct': 'GET /image/direct?prompt={description}',
+            'image': 'GET /image?prompt={description}&direct={bool}',
+            'open': 'GET /open?url={encoded_url}',
+            'models': 'GET /models',
+            'config': 'GET /config'
+        },
+        'examples': [
+            'http://localhost:5000/chat?prompt=Hello',
+            'http://localhost:5000/image/direct?prompt=a beautiful sunset',
+            'http://localhost:5000/image?prompt=cat&direct=true',
+            'http://localhost:5000/open?url=https://google.com'
+        ]
     })
-
-@app.route('/api/chat', methods=['POST'])
-def chat():
-    data = request.get_json() or {}
-    prompt = data.get('prompt')
-    conv_id = data.get('conversation_id', f"conv_{int(time.time())}")
-    
-    if not prompt:
-        return jsonify({"success": False, "error": "Missing prompt"}), 400
-    
-    result = ai.chat_with_history(conv_id, prompt)
-    return jsonify({
-        "success": result["success"],
-        "response": result["response"],
-        "provider": result["provider"],
-        "language": result.get("language", "English"),
-        "conversation_id": conv_id,
-        "prompt": prompt,
-        "timestamp": datetime.utcnow().isoformat(),
-        "developer": "@Frexy1only"
-    })
-
-@app.route('/api/providers', methods=['GET'])
-def list_providers():
-    return jsonify({
-        "success": True,
-        "total_providers": len(ai.providers),
-        "providers": [p["name"] for p in ai.providers],
-        "status": "All working with fallback",
-        "developer": "@Frexy1only"
-    })
-
-@app.route('/api/status', methods=['GET'])
-def status():
-    return jsonify({
-        "success": True,
-        "status": "online",
-        "version": "3.0",
-        "uptime": "Running",
-        "developer": "@Frexy1only"
-    })
-
-@app.errorhandler(404)
-def not_found(error):
-    return jsonify({
-        "success": False,
-        "error": "Endpoint not found",
-        "available_endpoints": ["/", "/api/ask (GET)", "/api/ask (POST)", "/api/chat", "/api/providers", "/api/status"],
-        "developer": "@Frexy1only"
-    }), 404
 
 if __name__ == '__main__':
-    print("=" * 70)
-    print("🌟 ULTIMATE AI API - ALL PROVIDERS")
-    print("👤 Developer: @Frexy1only")
-    print("=" * 70)
-    print("\n✅ PROVIDERS LOADED:")
-    for i, p in enumerate(ai.providers, 1):
-        print(f"   {i}. {p['name']}")
-    print("   🌟 Local AI (Always Available)")
-    print("\n📌 FEATURES:")
-    print("   ✅ 10+ AI Providers")
-    print("   ✅ Auto-Fallback System")
-    print("   ✅ Bangla Language Support")
-    print("   ✅ Conversation History")
-    print("   ✅ No API Keys Required")
-    print("\n📝 TEST COMMANDS:")
-    print("   curl 'http://localhost:5000/api/ask?prompt=What is AI?'")
-    print("   curl 'http://localhost:5000/api/ask?prompt=আমার নাম কী?'")
-    print("=" * 70)
-    print("\n🚀 Starting server...\n")
-    
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    port = int(os.environ.get('PORT', 5000))
+    app.run(host='0.0.0.0', port=port, debug=True)
